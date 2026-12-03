@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { trackEvent, truncate } from "../analytics/pendo";
 import { sendAssistantMessage, type ChatMessage } from "../api/assistant";
 
 const SUGGESTED_PROMPTS = [
@@ -6,6 +7,9 @@ const SUGGESTED_PROMPTS = [
   "What should I pack for a week in Iceland?",
   "Find a cheaper alternative to Paris in spring",
 ];
+
+/** Whether the visitor typed the prompt or picked one of the suggested prompts. */
+type PromptSource = "typed" | "suggested";
 
 function newConversationId(): string {
   return crypto.randomUUID();
@@ -23,7 +27,7 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const send = async (text: string) => {
+  const send = async (text: string, promptSource: PromptSource) => {
     const prompt = text.trim();
     if (prompt === "" || thinking) return;
     const userMessage: ChatMessage = { id: crypto.randomUUID(), role: "user", content: prompt };
@@ -35,8 +39,25 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
     try {
       const reply = await sendAssistantMessage(conversationId, conversation);
       setMessages((current) => [...current, reply.message]);
+      // The assistant answered the prompt.
+      trackEvent("assistant_reply_received", {
+        conversationId,
+        messageCount: conversation.length + 1,
+        promptSource,
+        suggestedPrompt: promptSource === "suggested" ? prompt : undefined,
+        outcome: "success",
+      });
     } catch (e) {
       setError((e as Error).message);
+      // The assistant request failed.
+      trackEvent("assistant_reply_received", {
+        conversationId,
+        messageCount: conversation.length,
+        promptSource,
+        suggestedPrompt: promptSource === "suggested" ? prompt : undefined,
+        outcome: "error",
+        errorMessage: truncate((e as Error).message),
+      });
     } finally {
       setThinking(false);
     }
@@ -44,7 +65,7 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void send(draft);
+    void send(draft, "typed");
   };
 
   const startNewChat = () => {
@@ -73,7 +94,12 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
             Ask me anything about planning a trip.
             <div className="suggestions">
               {SUGGESTED_PROMPTS.map((prompt) => (
-                <button key={prompt} type="button" className="secondary" onClick={() => void send(prompt)}>
+                <button
+                  key={prompt}
+                  type="button"
+                  className="secondary"
+                  onClick={() => void send(prompt, "suggested")}
+                >
                   {prompt}
                 </button>
               ))}
